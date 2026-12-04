@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using StansfeldScott.Portal.Common.Models;
 using StansfeldScott.Portal.Domain.Contracts;
@@ -6,12 +7,16 @@ using StansfeldScott.Portal.Infrastructure.ExternalClients;
 namespace StansfeldScott.Portal.Api.Controllers;
 
 [ApiController]
+[Authorize(Policy = "ApiScope")]
 [Route("api/profile")]
-public sealed class PortalProfileController(DataversePortalProfileService profiles) : ControllerBase
+public sealed class PortalProfileController(
+    DataversePortalProfileService profiles,
+    DataversePortalSignInService identity) : ControllerBase
 {
     [HttpGet("{contactId:guid}")]
     public async Task<ActionResult<ApiResponse<PortalProfileResult>>> Get(Guid contactId, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         var profile = await profiles.GetAsync(contactId, token);
         return profile is null ? NotFound(ApiResponse<object>.Fail("Portal profile was not found."))
             : Ok(ApiResponse<PortalProfileResult>.Ok(profile, "Profile loaded."));
@@ -20,6 +25,7 @@ public sealed class PortalProfileController(DataversePortalProfileService profil
     [HttpPut("{contactId:guid}")]
     public async Task<ActionResult<ApiResponse<object>>> Update(Guid contactId, [FromBody] UpdatePortalContactRequest request, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         await profiles.UpdateAsync(contactId, request, token);
         return Ok(ApiResponse<object>.Ok(new { }, "Profile updated."));
     }
@@ -27,6 +33,7 @@ public sealed class PortalProfileController(DataversePortalProfileService profil
     [HttpPut("{contactId:guid}/account")]
     public async Task<ActionResult<ApiResponse<object>>> UpdateAccount(Guid contactId, [FromBody] UpdatePortalAccountRequest request, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         await profiles.UpdateAccountAsync(contactId, request, token);
         return Ok(ApiResponse<object>.Ok(new { }, "Account profile updated."));
     }
@@ -36,6 +43,7 @@ public sealed class PortalProfileController(DataversePortalProfileService profil
     [RequestSizeLimit(28_000_000)]
     public async Task<ActionResult<ApiResponse<object>>> UploadDocument(Guid contactId, IFormFile file, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         const long maxBytes = 20 * 1024 * 1024;
         if (file is null || file.Length == 0)
             return BadRequest(ApiResponse<object>.Fail("Choose a PDF file to upload."));
@@ -61,6 +69,7 @@ public sealed class PortalProfileController(DataversePortalProfileService profil
     [HttpPost("{contactId:guid}/business-references")]
     public async Task<ActionResult<ApiResponse<PortalContactProfile>>> AddContact(Guid contactId, [FromBody] RelatedContactRequest request, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         var profile = await profiles.GetAsync(contactId, token);
         if (profile?.Account is null) return NotFound(ApiResponse<object>.Fail("The portal user is not linked to an Account."));
         var created = await profiles.CreateRelatedAsync(profile.Account.AccountId, contactId, request, token);
@@ -70,6 +79,7 @@ public sealed class PortalProfileController(DataversePortalProfileService profil
     [HttpPut("{contactId:guid}/business-references/{relatedContactId:guid}")]
     public async Task<ActionResult<ApiResponse<object>>> UpdateContact(Guid contactId, Guid relatedContactId, [FromBody] RelatedContactRequest request, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         var profile = await profiles.GetAsync(contactId, token);
         if (profile?.Account is null) return NotFound(ApiResponse<object>.Fail("The portal user is not linked to an Account."));
         await profiles.UpdateRelatedAsync(profile.Account.AccountId, contactId, relatedContactId, request, token);
@@ -79,6 +89,7 @@ public sealed class PortalProfileController(DataversePortalProfileService profil
     [HttpDelete("{contactId:guid}/business-references/{relatedContactId:guid}")]
     public async Task<ActionResult<ApiResponse<object>>> DeleteContact(Guid contactId, Guid relatedContactId, CancellationToken token)
     {
+        if (!await identity.IsCurrentUserContactAsync(User, contactId, token)) return Forbid();
         var profile = await profiles.GetAsync(contactId, token);
         if (profile?.Account is null) return NotFound(ApiResponse<object>.Fail("The user is not linked to an Account."));
         if (relatedContactId == contactId) return BadRequest(ApiResponse<object>.Fail("The portal user's own Contact cannot be deleted as a Business Reference."));

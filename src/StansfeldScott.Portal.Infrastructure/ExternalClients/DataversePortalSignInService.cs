@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.PowerPlatform.Dataverse.Client;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
+using System.Security.Claims;
 using StansfeldScott.Portal.Common.Exceptions;
 using StansfeldScott.Portal.Domain.Contracts;
 using StansfeldScott.Portal.Infrastructure.Security;
@@ -12,6 +13,48 @@ namespace StansfeldScott.Portal.Infrastructure.ExternalClients;
 public sealed class DataversePortalSignInService(IConfiguration configuration)
 {
     private const int ApprovedInvitationStatus = 924060004;
+
+    public Task<PortalSignInResult?> GetPortalUserByEmailAsync(string email, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var service = Connect();
+        try
+        {
+            var query = new QueryExpression("contact")
+            {
+                ColumnSet = new ColumnSet("fullname", "parentcustomerid"),
+                TopCount = 2
+            };
+            query.Criteria.AddCondition("emailaddress1", ConditionOperator.Equal, email.Trim());
+            query.Criteria.AddCondition("statecode", ConditionOperator.Equal, 0);
+            var accountLink = query.AddLink("account", "parentcustomerid", "accountid", JoinOperator.LeftOuter);
+            accountLink.EntityAlias = "account";
+            accountLink.Columns = new ColumnSet("name");
+
+            var matches = service.RetrieveMultiple(query).Entities;
+            if (matches.Count != 1) return Task.FromResult<PortalSignInResult?>(null);
+
+            var contact = matches[0];
+            var account = contact.GetAttributeValue<EntityReference>("parentcustomerid");
+            return Task.FromResult<PortalSignInResult?>(new PortalSignInResult(
+                contact.Id,
+                contact.GetAttributeValue<string>("fullname") ?? email.Trim(),
+                account?.LogicalName == "account" ? account.Id : null,
+                contact.GetAttributeValue<AliasedValue>("account.name")?.Value as string));
+        }
+        catch (Exception ex) when (ex is not CrmIntegrationException)
+        {
+            throw new CrmIntegrationException("Dataverse could not map the Entra user to a portal Contact.", ex);
+        }
+    }
+
+    public async Task<bool> IsCurrentUserContactAsync(ClaimsPrincipal principal, Guid contactId, CancellationToken cancellationToken)
+    {
+        var email = GetEmail(principal);
+        if (string.IsNullOrWhiteSpace(email)) return false;
+        var currentUser = await GetPortalUserByEmailAsync(email, cancellationToken);
+        return currentUser?.ContactId == contactId;
+    }
 
     public Task<PortalSignInResult?> AuthenticateAsync(
         string username,
@@ -139,4 +182,30 @@ public sealed class DataversePortalSignInService(IConfiguration configuration)
         string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal)
             ? throw new CrmIntegrationException($"CRM integration setting '{key}' is not configured.")
             : value;
+
+    private static string? GetEmail(ClaimsPrincipal principal) =>
+        principal.FindFirst("email")?.Value
+        ?? principal.FindFirst("emails")?.Value
+        ?? principal.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value
+        ?? principal.FindFirst("preferred_username")?.Value;
+
+    private ServiceClient Connect()
+    {
+        var crm = configuration.GetSection("Crm");
+        var organizationUrl = Required(crm["Url"], "Crm:Url").TrimEnd('/');
+        var clientId = Required(crm["ClientId"], "Crm:ClientId");
+        var clientSecret = Required(crm["ClientSecret"], "Crm:ClientSecret");
+        if (!Uri.TryCreate(organizationUrl, UriKind.Absolute, out var organizationUri)
+            || organizationUri.Scheme != Uri.UriSchemeHttps)
+            throw new CrmIntegrationException("CRM setting 'Crm:Url' must be a valid HTTPS organization URL.");
+
+        var service = new ServiceClient(organizationUri, clientId, clientSecret, true, null);
+        if (!service.IsReady)
+        {
+            var sdkError = service.LastError ?? "No additional error details were returned.";
+            service.Dispose();
+            throw new CrmIntegrationException("Dataverse connection failed.", new InvalidOperationException(sdkError));
+        }
+        return service;
+    }
 }

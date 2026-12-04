@@ -31,15 +31,29 @@ else
     throw new InvalidOperationException("Valid AzureAd tenant, client, audience, and authority settings are required outside Development.");
 }
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("ApiScope", policy =>
+        policy.RequireAuthenticatedUser().RequireScope("access_as_user"));
+    options.FallbackPolicy = options.GetPolicy("ApiScope");
+});
 
 
 const string AngularCorsPolicy = "AngularClient";
+var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
+if (builder.Environment.IsProduction())
+{
+    allowedOrigins = allowedOrigins
+        .Append("https://portal.stansfeldscott.com")
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(AngularCorsPolicy, policy =>
     {
-        policy.WithOrigins(builder.Configuration.GetSection("AllowedOrigins").Get<string[]>() ?? Array.Empty<string>())
+        policy.WithOrigins(allowedOrigins)
               .AllowAnyHeader()
               .AllowAnyMethod();
     });
