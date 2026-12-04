@@ -1,5 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 using Microsoft.Identity.Web;
+using System.Text;
+using StansfeldScott.Portal.Api.Authentication;
 using StansfeldScott.Portal.Common.Middleware;
 using StansfeldScott.Portal.Infrastructure.Data;
 using StansfeldScott.Portal.Infrastructure.ExternalClients;
@@ -16,25 +20,56 @@ var entraConfigured = IsConfiguredValue(azureAd["TenantId"])
     && authorityUri is not null
     && !authorityUri.Host.Contains('<');
 
+var authentication = builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme);
 if (entraConfigured)
 {
-    builder.Services
-        .AddAuthentication(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme)
-        .AddMicrosoftIdentityWebApi(azureAd);
+    authentication.AddMicrosoftIdentityWebApi(azureAd);
 }
 else if (builder.Environment.IsDevelopment())
 {
-    builder.Services.AddAuthentication();
+    // Entra is optional for local onboarding work; CRM portal sessions still
+    // require the development signing key configured in appsettings.Development.json.
 }
 else
 {
     throw new InvalidOperationException("Valid AzureAd tenant, client, audience, and authority settings are required outside Development.");
 }
 
+var portalSigningKey = builder.Configuration["PortalAuth:SigningKey"];
+var portalSessionConfigured = !string.IsNullOrWhiteSpace(portalSigningKey)
+    && Encoding.UTF8.GetByteCount(portalSigningKey) >= 32;
+if (portalSessionConfigured)
+{
+    authentication.AddJwtBearer(PortalSessionTokenService.Scheme, options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = PortalSessionTokenService.Issuer,
+            ValidateAudience = true,
+            ValidAudience = PortalSessionTokenService.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(portalSigningKey!)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1),
+        };
+    });
+}
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("ApiScope", policy =>
-        policy.RequireAuthenticatedUser().RequireScope("access_as_user"));
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        if (portalSessionConfigured)
+            policy.AddAuthenticationSchemes(PortalSessionTokenService.Scheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context =>
+            context.User.HasClaim(PortalSessionTokenService.SessionClaim, "true")
+            || context.User.FindAll("scp")
+                .Concat(context.User.FindAll("http://schemas.microsoft.com/identity/claims/scope"))
+                .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .Contains("access_as_user", StringComparer.Ordinal));
+    });
     options.FallbackPolicy = options.GetPolicy("ApiScope");
 });
 
@@ -69,6 +104,7 @@ builder.Services.AddScoped<DataverseInvitationValidationService>();
 builder.Services.AddScoped<DataverseRegistrationDataService>();
 builder.Services.AddScoped<DataversePortalSignInService>();
 builder.Services.AddScoped<DataversePortalProfileService>();
+builder.Services.AddSingleton<PortalSessionTokenService>();
 builder.Services.AddHttpClient();
 
 

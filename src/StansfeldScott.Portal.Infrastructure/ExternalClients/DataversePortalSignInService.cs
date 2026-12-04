@@ -50,6 +50,10 @@ public sealed class DataversePortalSignInService(IConfiguration configuration)
 
     public async Task<bool> IsCurrentUserContactAsync(ClaimsPrincipal principal, Guid contactId, CancellationToken cancellationToken)
     {
+        if (principal.HasClaim("portal_session", "true"))
+            return Guid.TryParse(principal.FindFirst("portal_contact_id")?.Value, out var sessionContactId)
+                && sessionContactId == contactId;
+
         var email = GetEmail(principal);
         if (string.IsNullOrWhiteSpace(email)) return false;
         var currentUser = await GetPortalUserByEmailAsync(email, cancellationToken);
